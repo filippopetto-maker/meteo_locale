@@ -1,0 +1,66 @@
+name: Ombra M3 (rete su griglia, T/RH/vento 1–48 h)
+
+# Dopo ogni corsa 00Z/12Z con ICON-2I e IFS su AWS (IFS arriva ~8 h dopo la corsa) M3 (model/ombra_m3.py, U-Net v2
+# su griglia, insieme di 3 semi) prevede T, RH e vento da +1 a +48 h sulle stazioni del progetto, emissione 09/21 UTC,
+# e scrive forecasts_shadow_m3. Nessun effetto sul sito né sulle altre tabelle.
+# I modelli si scaricano dalla release privata modelli-m3 di metek-core (tools/pack_m3.py, che resta privato).
+# I log sono pubblici: ombra_m3.py stampa solo conteggi su Actions.
+# Trigger esterno: cron-job.org alle 09:20 e 21:20 UTC, body {"ref":"main"}. A mano: "corsa" = AAAA-MM-GGTHH.
+on:
+  workflow_dispatch:
+    inputs:
+      corsa:
+        description: "Corsa ICON-2I + IFS (AAAA-MM-GGTHH), vuoto = l'ultima su AWS"
+        required: false
+      dry_run:
+        description: "Prova a vuoto: nessuna scrittura su Supabase"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ombra-m3
+  cancel-in-progress: false
+
+jobs:
+  ombra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            db.py
+            model/m3.py
+            model/ombra_m3.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dipendenze
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "numpy<2.3" pandas pyarrow scipy omfiles==1.2.0 s3fs requests supabase python-dotenv
+
+      - name: Modelli
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          GH_REPO: filippopetto-maker/metek-core
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Secret ARCHIVE_TOKEN mancante"; exit 1; }
+          for t in 1 2 3; do gh release download modelli-m3 -p modelli-m3.tar.gz --dir /tmp --clobber && break; sleep 30; done
+          tar -xzf /tmp/modelli-m3.tar.gz -C model
+          ls -la model/m3
+
+      - name: Previsione e scrittura
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          CORSA: ${{ inputs.corsa }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          python model/ombra_m3.py ${CORSA:+--corsa "$CORSA"} $DRY_RUN
