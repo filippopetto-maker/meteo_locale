@@ -14,9 +14,12 @@ Dal 11/2026 (temperatura; umidità e vento dal 12/11/2026). Ogni ora, nell'expor
        vento 10 m   taratura del vento di ICON-2I sui 7 aeroporti METAR (senza terreno: 7 punti in pianura
                     non bastano) più le corse vere; la direzione è quella di ICON-2I, ruotata entro ~6 km
                     verso l'M2 delle stazioni (dal 12/11/2026, in griglia_vento_48h.json a passi di 2°)
-  4. aggancio alle stazioni: lo scarto stazione − griglia nel punto si spande entro ~6 km e a quote simili
-     (±300 m; vento 15 km e ±500 m, a 6 km lasciava buchi); una stazione lontana sia dalla griglia sia da
-     ICON (> 2,5 °C, 15 punti %, fattore 2 nel vento) non si aggancia.
+  4. aggancio alle stazioni (dal 3/12/2026): nel pixel della stazione la mappa vale esattamente quanto la
+     stazione; intorno lo scarto stazione − griglia si attenua entro ~6 km e a quote simili (±300 m; vento
+     15 km e ±500 m), e fra più stazioni vicine pesa quasi solo la più vicina, senza medie. Le ore di
+     previsione si agganciano sempre (prima si saltavano le stazioni a più di 2,5 °C, proprio nelle
+     inversioni notturne, e le stazioni vicine si diluivano a vicenda); le misure dell'ora attuale no se
+     lontane sia dalla griglia sia da ICON (> 5 °C, 30 punti %, fattore 4 nel vento: sensore guasto).
      Ore di previsione: M2 delle stazioni (forecast_48h). Ora attuale: misure delle stazioni (meno di
      90 minuti) per temperatura e umidità; per il vento l'M2 della +1h (gli anemometri Netatmo sono
      riparati e misurano meno del vento a 10 m).
@@ -49,9 +52,10 @@ DIR = ROOT / "model" / "griglia_m2"
 LAPSE = 0.0065
 FADE_Z0, FADE_Z1 = 1600.0, 2100.0
 LAPSE_TD = 0.0018  # punto di rugiada, °C/m
-ANCHOR_R_KM, ANCHOR_DZ, ANCHOR_MAX = 6.0, 300.0, 2.5
+ANCHOR_R_KM, ANCHOR_DZ, ANCHOR_MAX = 6.0, 300.0, 5.0  # ANCHOR_MAX solo per le misure dell'ora attuale
+ANCHOR_EPS = 0.02  # w / (1 − w + eps): a 1 km dalla stazione pesa ~quanto lei, a metà strada fra due si passa dolce
 ANCHOR_R_KM_W, ANCHOR_DZ_W = 15.0, 500.0
-ANCHOR_MAX_RH, ANCHOR_MAX_LOGW = 15.0, 0.7
+ANCHOR_MAX_RH, ANCHOR_MAX_LOGW = 30.0, 1.4
 ANCHOR_MAX_DIR, ANCHOR_MIN_WS = 90.0, 3.0  # direzione: rotazione entro ~6 km; niente se > 90° o vento < 3 km/h
 PASSO_DIR = 2.0  # gradi
 OBS_MAX_MIN = 90  # minuti: misure più vecchie non agganciano l'ora attuale
@@ -261,6 +265,15 @@ def calcola(f48: dict, osservazioni: dict | None = None, ora: datetime | None = 
     del km, dzz
     W[sea] = 0
     Ww[sea] = 0
+    # pixel di ogni stazione (-1 se fuori dalla mappa): lì conta solo la stazione, peso 1
+    r = np.rint((g["lat_max"] - st_lat) / (g["lat_max"] - g["lat_min"]) * (ny - 1)).astype(int)
+    c = np.rint((st_lon - g["lon_min"]) / (g["lon_max"] - g["lon_min"]) * (nx - 1)).astype(int)
+    st_pix = np.where((r >= 0) & (r < ny) & (c >= 0) & (c < nx), r * nx + c, -1)
+    for Wm in (W, Ww):
+        for i in np.where(st_pix >= 0)[0]:
+            Wm[st_pix[i]] = 0
+        for i in np.where(st_pix >= 0)[0]:
+            Wm[st_pix[i], i] = 1
 
     # valori delle stazioni per ora: M2 (forecast_48h) e misure dell'ora attuale
     st48 = {}
@@ -281,10 +294,22 @@ def calcola(f48: dict, osservazioni: dict | None = None, ora: datetime | None = 
         return np.array([(st48.get(int(s), {}).get(key) or (np.nan,) * 4)[k_var] for s in st_id], dtype=float)
 
     def aggancia(grid, at_st, val, fg_st, lim, Wm):
-        delta = val - at_st
-        ok = np.isfinite(delta) & ((np.abs(delta) <= lim) | (np.abs(val - fg_st) <= lim))
-        d = np.where(ok, delta, 0.0).astype(np.float32)
-        return grid + (Wm[:, ok] @ d[ok]) / np.maximum(Wm[:, ok].sum(1), 1.0), int(ok.sum())
+        """Nel pixel della stazione il valore della stazione, esatto. Intorno lo scarto stazione − griglia
+        (preso nel pixel) si attenua con distanza e dislivello (peso w = Wm); fra più stazioni pesa quasi solo
+        la più vicina (w / (1 − w)), senza medie che le diluiscano. lim: solo per le misure dell'ora attuale,
+        una stazione lontana sia dalla griglia sia da ICON più di lim si considera guasta e non si aggancia;
+        le ore di previsione (M2 di stazione) si agganciano sempre."""
+        at = np.where(st_pix >= 0, grid[np.maximum(st_pix, 0)], at_st)
+        delta = val - at
+        ok = np.isfinite(delta)
+        if lim is not None:
+            ok &= (np.abs(val - at_st) <= lim) | (np.abs(val - fg_st) <= lim)
+        if not ok.any():
+            return grid, 0
+        w = Wm[:, ok]
+        v = w / (1.0 - w + ANCHOR_EPS)
+        corr = w.max(1) * (v @ delta[ok].astype(np.float32)) / np.maximum(v.sum(1), 1e-12)
+        return grid + corr, int(ok.sum())
 
     nt_icon = ic["temperature_2m"].shape[2]
     h3 = np.arange(fc["temperature_2m"].shape[2]) * SRC["ifs"]["step_h"]
@@ -354,13 +379,13 @@ def calcola(f48: dict, osservazioni: dict | None = None, ora: datetime | None = 
             return m.predict(X_[m.feature_name()]) * f_
         t_g = X.fg.to_numpy() + np.where(sea, 0, predici(mdl["t"], X, fade))
         t_s = Xs.fg.to_numpy() + predici(mdl["t"], Xs, fz)
-        t_f, nt = aggancia(t_g, t_s, val_t, Xs.fg.to_numpy(), ANCHOR_MAX, W)
+        t_f, nt = aggancia(t_g, t_s, val_t, Xs.fg.to_numpy(), ANCHOR_MAX if k == 0 else None, W)
         out["t"].append(t_f)
         na = [nt]
         if mdl["rh"] is not None:
             h_g = np.clip(X.fg_h.to_numpy() + np.where(sea, 0, predici(mdl["rh"], X, fade)), 1, 100)
             h_s = np.clip(Xs.fg_h.to_numpy() + predici(mdl["rh"], Xs, fz), 1, 100)
-            h_f, nh = aggancia(h_g, h_s, val_h, Xs.fg_h.to_numpy(), ANCHOR_MAX_RH, W)
+            h_f, nh = aggancia(h_g, h_s, val_h, Xs.fg_h.to_numpy(), ANCHOR_MAX_RH if k == 0 else None, W)
             out["rh"].append(np.clip(h_f, 1, 100))
             na.append(nh)
         if mdl["ws"] is not None:
@@ -376,7 +401,7 @@ def calcola(f48: dict, osservazioni: dict | None = None, ora: datetime | None = 
             lw_g = np.log1p(X.ws_icon.to_numpy()) + corr_w
             lw_s = np.log1p(Xs.ws_icon.to_numpy()) + predici(mdl["ws"], Xs, fz)
             lw_f, nw = aggancia(lw_g, lw_s, np.log1p(np.clip(val_w, 0, None)), np.log1p(Xs.ws_icon.to_numpy()),
-                                ANCHOR_MAX_LOGW, Ww)
+                                ANCHOR_MAX_LOGW if k == 0 else None, Ww)
             out["ws"].append(np.expm1(np.clip(lw_f, 0, None)))
             na.append(nw)
             # direzione di ICON-2I (da dove arriva, °), ruotata vicino alle stazioni verso l'M2 di stazione:
