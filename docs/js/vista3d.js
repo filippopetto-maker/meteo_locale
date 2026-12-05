@@ -848,6 +848,11 @@ self.onmessage = e => { const d = e.data;
     };
     let gira = false, tPrec = 0, TPRIMA = null;   // TPRIMA: ora da riprendere a fine Evento
     const pausa = () => { gira = false; PB.textContent = '▶'; isoOra(); };
+    // frecce della tastiera sul cursore: un'ora per volta come nel 2D (il passo fine 0,02 serve al trascinamento, ma con le frecce non si vedeva muovere)
+    ti.addEventListener('keydown', e => {
+      const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (!d) return;
+      e.preventDefault(); if (TPRIMA != null) stop(false); pausa();
+      T = Math.max(0, Math.min(NT - 1, (d > 0 ? Math.floor(T + 1e-6) : Math.ceil(T - 1e-6)) + d)); ti.value = T; showT(); });
     ti.addEventListener('input', () => { if (TPRIMA != null) stop(false); pausa(); T = +ti.value; showT(); });   // la barra toccata ferma l'Evento lì
     PB.addEventListener('click', () => { if (TPRIMA != null) return stop(); if (gira) return pausa(); gira = true; PB.textContent = '❚❚'; isoOra(); tPrec = performance.now();
       const f = now => { if (!gira) return; T += (now - tPrec) / 1000 * 1.2; tPrec = now; if (T > NT - 1) T = 0; ti.value = T; showT(); requestAnimationFrame(f); };
