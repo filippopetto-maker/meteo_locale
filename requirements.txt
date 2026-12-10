@@ -6,7 +6,7 @@ pandas
 numpy
 scipy
 pyarrow            # backend parquet per pandas
-scikit-learn
+scikit-learn<1.10      # 1.10 (09/12/2026) non apre i modelli M2 salvati con 1.9 (__cinit__): produce-m2 fermo dalle 18 UTC del 09/12
 lightgbm
 omfiles            # M2 su griglia: corse ICON-2I/IFS dall'archivio Open-Meteo su AWS
 s3fs
