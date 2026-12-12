@@ -10,6 +10,15 @@ Per ogni corsa 00Z/12Z con ICON-2I e IFS 0,25° già su AWS (Open-Meteo, s3://op
      (09 e 21 UTC), valid_for = emissione + 1…48 h.
 Scrive forecasts_shadow_m3 (una riga per stazione × lead): temperature, humidity, wind_speed (km/h) di M3,
 t_icon/h_icon/w_icon il primo campo ICON nel punto, bias_days i giorni con bias alla stessa ora (T).
+Dal 12/12/2026, per T e RH, anche (colonne_extra):
+  t_m3c/h_m3c   M3 meno il proprio errore medio dei 7 giorni prima dell'emissione (righe già in forecasts_shadow_m3
+                contro le osservazioni orarie), per stazione × ora UTC con ≥ 3 giorni, se no per stazione con ≥ 24 ore:
+                M3 è addestrato fino a settembre e in dicembre è freddo di ~0,3 °C e umido di ~3 punti
+  t_pin/h_pin   M2 di stazione (il pin del sito) della stessa emissione, da forecasts_verifica (tenuta solo 10 giorni,
+                qui resta); se non è ancora scritta, l'ultima di forecasts_48h. A ogni corsa si riprendono anche le
+                emissioni dei 2 giorni prima, per avere il pin di forecasts_verifica
+  t_media/h_media  (M3 corretto + pin) / 2: sul 5–12/12 la media sbagliava 0,72 °C contro 0,79 del pin
+  self_ore      ore di storia usate per la correzione
 Nessun effetto sul sito né sulle altre tabelle. Solo le stazioni del progetto su cui M3 è stato addestrato.
 
 Tabella (creata il 30/11/2026):
@@ -21,6 +30,7 @@ Tabella (creata il 30/11/2026):
 Utilizzo:
     python3 model/ombra_m3.py --dry-run
     python3 model/ombra_m3.py [--corsa 2026-11-29T00]
+    python3 model/ombra_m3.py --solo-colonne 10     # ricalcola le colonne extra delle emissioni degli ultimi 10 giorni
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ import m3  # noqa: E402
 log = logging.getLogger("ombra_m3")
 AWS = "https://openmeteo.s3.amazonaws.com/data_run"
 GIORNI_BIAS = 30
+GIORNI_SELF, MIN_GIORNI_ORA, MIN_ORE_STAZIONE = 7, 3, 24
 SU_ACTIONS = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
@@ -109,14 +120,99 @@ def bias(M: m3.M3, issue_h: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return b_ora.astype(np.float32), b_7g.astype(np.float32), n_ora[..., 0].min(0)
 
 
+def _tutte(q, passo: int = 1000) -> list[dict]:
+    righe, da = [], 0
+    while True:
+        r = q.range(da, da + passo - 1).execute().data
+        righe += r
+        if len(r) < passo:
+            return righe
+        da += passo
+
+
+def colonne_extra(rows: list[dict]) -> int:
+    """Aggiunge a rows (una emissione, righe di forecasts_shadow_m3) t/h_m3c, t/h_pin, t/h_media, self_ore.
+    Ritorna quante righe hanno il pin."""
+    import db
+    c = db.get_client()
+    issue = pd.Timestamp(rows[0]["issue_at"])
+    ids = sorted({r["station_id"] for r in rows})
+    # errore proprio di M3 nei 7 giorni prima dell'emissione (qualsiasi lead)
+    t0 = issue - pd.Timedelta(days=GIORNI_SELF)
+    st = pd.DataFrame(_tutte(c.table("forecasts_shadow_m3").select("station_id, valid_for, temperature, humidity")
+                             .gte("valid_for", t0.isoformat()).lt("valid_for", issue.isoformat()).order("valid_for")),
+                      columns=["station_id", "valid_for", "temperature", "humidity"])
+    corr = {}
+    if not st.empty:
+        st["ora"] = pd.to_datetime(st.valid_for, utc=True, format="ISO8601")
+        o = osservazioni(ids, t0, issue)
+        e = st.merge(o, on=["station_id", "ora"], suffixes=("", "_o"))
+        e["et"], e["eh"] = e.temperature - e.temperature_o, e.humidity - e.humidity_o
+        e["h"], e["g"] = e.ora.dt.hour, e.ora.dt.date
+        tot = e.groupby("station_id").agg(et=("et", "mean"), eh=("eh", "mean"), n=("et", "count"))
+        per_ora = e.groupby(["station_id", "h"]).agg(et=("et", "mean"), eh=("eh", "mean"), g=("g", "nunique"))
+        for r in rows:
+            sid, h = r["station_id"], pd.Timestamp(r["valid_for"]).hour
+            n = int(tot.n.get(sid, 0))
+            if (sid, h) in per_ora.index and per_ora.g.loc[(sid, h)] >= MIN_GIORNI_ORA:
+                corr[(sid, h)] = (per_ora.et.loc[(sid, h)], per_ora.eh.loc[(sid, h)], n)
+            elif n >= MIN_ORE_STAZIONE:
+                corr[(sid, h)] = (tot.et.loc[sid], tot.eh.loc[sid], n)
+    # pin: M2 di stazione della stessa emissione, se no l'ultima emissione per valid_for
+    pin = {(p["station_id"], pd.Timestamp(p["valid_for"])): (p["temperature"], p["humidity"])
+           for p in _tutte(c.table("forecasts_verifica").select("station_id, valid_for, temperature, humidity")
+                           .eq("issue_at", issue.isoformat()))}
+    if not pin:
+        pin = {(p["station_id"], pd.Timestamp(p["valid_for"])): (p["temperature"], p["humidity"])
+               for p in _tutte(c.table("forecasts_48h").select("station_id, valid_for, temperature, humidity"))}
+    v = lambda x: None if x is None or not np.isfinite(x) else round(float(x), 2)
+    n_pin = 0
+    for r in rows:
+        k = corr.get((r["station_id"], pd.Timestamp(r["valid_for"]).hour))
+        tc = hc = None
+        if k is not None and r["temperature"] is not None:
+            tc = r["temperature"] - (k[0] if np.isfinite(k[0]) else 0.0)
+            hc = None if r["humidity"] is None else float(np.clip(r["humidity"] - (k[1] if np.isfinite(k[1]) else 0.0), 1, 100))
+        elif r["temperature"] is not None:
+            tc, hc = r["temperature"], r["humidity"]
+        tp, hp = pin.get((r["station_id"], pd.Timestamp(r["valid_for"])), (None, None))
+        n_pin += tp is not None
+        r.update({"t_m3c": v(tc), "h_m3c": v(hc), "t_pin": v(tp), "h_pin": v(hp),
+                  "t_media": v((tc + tp) / 2) if tc is not None and tp is not None else None,
+                  "h_media": v((hc + hp) / 2) if hc is not None and hp is not None else None,
+                  "self_ore": None if k is None else int(k[2])})
+    return n_pin
+
+
+def ricalcola_colonne(giorni: float, scrivi: bool) -> None:
+    """Colonne extra delle emissioni già scritte negli ultimi `giorni` (pin da forecasts_verifica, correzione)."""
+    import db
+    c = db.get_client()
+    da = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=giorni)).isoformat()
+    emis = sorted({r["issue_at"] for r in _tutte(c.table("forecasts_shadow_m3").select("issue_at").gte("issue_at", da))})
+    campi = ("station_id, issue_at, lead_hours, valid_for, nwp_run_at, temperature, humidity, wind_speed, "
+             "t_icon, h_icon, w_icon, bias_days, model_tag")                # righe intere: l'upsert le riscrive
+    for iss in emis:
+        rows = _tutte(c.table("forecasts_shadow_m3").select(campi).eq("issue_at", iss))
+        n_pin = colonne_extra(rows)
+        n_c = sum(r["self_ore"] is not None for r in rows)
+        log.info(f"emissione {pd.Timestamp(iss):%d/%m %H}Z: righe {len(rows)}, con pin {n_pin}, corrette {n_c}")
+        if scrivi:
+            for i in range(0, len(rows), 500):
+                c.table("forecasts_shadow_m3").upsert(rows[i:i + 500], on_conflict="station_id,issue_at,lead_hours").execute()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--corsa", help="AAAA-MM-GGTHH (00 o 12), vuoto = l'ultima su AWS")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--solo-colonne", type=float, metavar="GIORNI", help="solo le colonne extra delle emissioni recenti")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     for n in ("aiobotocore", "botocore", "s3fs", "urllib3", "httpx"):
         logging.getLogger(n).setLevel(logging.WARNING)
+    if a.solo_colonne:
+        ricalcola_colonne(a.solo_colonne, not a.dry_run); return
 
     init = pd.Timestamp(a.corsa, tz="UTC") if a.corsa else ultima_corsa(pd.Timestamp.now(tz="UTC"))
     init_h = int(init.value // 3_600_000_000_000); issue_h = init_h + m3.LAG
@@ -140,16 +236,20 @@ def main() -> None:
                          "t_icon": v(fg[li, k, 0]), "h_icon": v(fg[li, k, 1]), "w_icon": v(fg[li, k, 2]),
                          "bias_days": int(giorni[k]), "model_tag": M.tag})
     nan = sum(r["temperature"] is None for r in rows)
-    log.info(f"righe {len(rows)} ({len(st)} stazioni × {len(m3.LEADS)} lead), T mancanti {nan}")
+    n_pin = colonne_extra(rows)
+    log.info(f"righe {len(rows)} ({len(st)} stazioni × {len(m3.LEADS)} lead), T mancanti {nan}, con pin {n_pin}, "
+             f"corrette {sum(r['self_ore'] is not None for r in rows)}")
     if not SU_ACTIONS:                                                    # valori per stazione solo in locale
         d = pd.DataFrame(rows)
-        print(d.groupby("station_id")[["temperature", "t_icon", "humidity", "wind_speed", "bias_days"]].mean().round(1).to_string())
+        print(d.groupby("station_id")[["temperature", "t_m3c", "t_pin", "t_media", "humidity", "h_m3c", "h_pin",
+                                       "self_ore"]].mean().round(1).to_string())
     if a.dry_run:
         log.info("prova a vuoto: nessuna scrittura"); return
     import db
     for i in range(0, len(rows), 500):
         db.get_client().table("forecasts_shadow_m3").upsert(rows[i:i + 500], on_conflict="station_id,issue_at,lead_hours").execute()
     log.info(f"scritte {len(rows)} righe in forecasts_shadow_m3")
+    ricalcola_colonne(2.1, True)                                          # pin delle emissioni precedenti da forecasts_verifica
 
 
 if __name__ == "__main__":
