@@ -11,6 +11,13 @@ lettura di forecasts_48h, ultima emissione: i tre file sono sempre della stessa 
 se produce_m2 scrive mentre l'export gira. Se forecasts_48h è vecchia (oltre MAX_AGE_H, es.
 ritorno indietro a inference.yml) la +1h si legge da forecasts e forecast_48h.json non si scrive.
 
+Dal 18/12/2026 la temperatura delle stazioni (+1h e 1–48 h, quindi anche la mappa che vi si aggancia) è la
+media fra l'M2 di stazione e l'ultima emissione di M3 (forecasts_shadow_m3, 09/21 UTC), M3 così com'è
+(media_m3()). Prova in ombra 12–18/12 su emissioni mai usate per sceglierla: 0,70 °C contro 0,78 dell'M2 di
+stazione, ore oltre 2 °C dal 6,0% al 4,8%, meglio in 26 stazioni su 30. Le ore che l'emissione di M3 non copre
+restano M2; nelle ultime 6 ore coperte il peso di M3 scende a zero, per non fare un gradino. Se l'ultima
+emissione di M3 è più vecchia di MEDIA_M3_MAX_H ore, o MEDIA_M3 = False, si torna all'M2 da solo.
+
 Utilizzo:
   python3 scripts/export_static.py
 """
@@ -58,6 +65,9 @@ WIND_NX = 36   # ~0.07° spacing su 2.50° lon
 
 DOCS_DATA = _PROJECT_ROOT / "docs" / "data"
 MAX_AGE_H = 2  # dati oltre questa soglia sono esclusi dalla griglia IDW
+MEDIA_M3 = True        # temperatura = (M2 di stazione + M3) / 2
+MEDIA_M3_MAX_H = 30    # emissione di M3 più vecchia: niente media
+MEDIA_M3_SFUMA_H = 6   # ultime ore coperte da M3: il suo peso scende da 0,5 a 0
 
 
 def fetch_latest_forecasts(station_ids: list[int]) -> dict[int, dict]:
@@ -94,6 +104,11 @@ def fetch_m2_emission() -> tuple[dict[int, dict], list[dict]] | None:
         return None
     # Le ore di un'emissione precedente non ancora cancellate (valid_for = issue_at nuova) si scartano
     rows = [r for r in rows if datetime.fromisoformat(r["issue_at"]) == newest]
+    if MEDIA_M3:
+        try:
+            media_m3(rows)
+        except Exception as exc:  # la media è facoltativa: senza M3 resta l'M2
+            log.warning(f"media M3 non applicata ({exc}): temperatura M2")
     lead1 = {
         r["station_id"]: {
             "station_id": r["station_id"], "forecast_at": r["issue_at"], "valid_for": r["valid_for"],
@@ -104,6 +119,48 @@ def fetch_m2_emission() -> tuple[dict[int, dict], list[dict]] | None:
         for r in rows if r["lead_hours"] == 1
     }
     return lead1, rows
+
+
+def media_m3(rows: list[dict]) -> int:
+    """Temperatura di rows (forecasts_48h) = media con l'ultima emissione di M3 a pari stazione e valid_for.
+    Ritorna quante righe cambia; temp_source diventa "<sorgente>+m3"."""
+    c = get_client()
+    ultima = c.table("forecasts_shadow_m3").select("issue_at").order("issue_at", desc=True).limit(1).execute().data
+    if not ultima:
+        log.warning("media M3: forecasts_shadow_m3 vuota, temperatura M2")
+        return 0
+    issue = datetime.fromisoformat(ultima[0]["issue_at"])
+    if datetime.now(timezone.utc) - issue > timedelta(hours=MEDIA_M3_MAX_H):
+        log.warning(f"media M3: ultima emissione {issue:%d/%m %H}Z, vecchia: temperatura M2")
+        return 0
+    m3 = {}
+    da = 0
+    while True:
+        r = (c.table("forecasts_shadow_m3").select("station_id, valid_for, temperature")
+             .eq("issue_at", ultima[0]["issue_at"]).range(da, da + 999).execute().data)
+        m3.update({(x["station_id"], datetime.fromisoformat(x["valid_for"])): x["temperature"] for x in r
+                   if x["temperature"] is not None})
+        if len(r) < 1000:
+            break
+        da += 1000
+    if not m3:
+        return 0
+    fine = max(vf for _, vf in m3)
+    n = 0
+    for r in rows:
+        vf = datetime.fromisoformat(r["valid_for"])
+        t3 = m3.get((r["station_id"], vf))
+        if t3 is None or r["temperature"] is None:
+            continue
+        w = 0.5 * min(1.0, (fine - vf).total_seconds() / 3600 / MEDIA_M3_SFUMA_H)
+        if w <= 0:
+            continue
+        r["temperature"] = round((1 - w) * r["temperature"] + w * t3, 2)
+        r["temp_source"] = f"{r.get('temp_source') or 'm2'}+m3"
+        n += 1
+    log.info(f"media M3 (emissione {issue:%d/%m %H}Z): {n}/{len(rows)} righe, stazioni "
+             f"{len({r['station_id'] for r in rows if str(r.get('temp_source', '')).endswith('+m3')})}")
+    return n
 
 
 def fetch_latest_observations(station_ids: list[int]) -> dict[int, dict]:
