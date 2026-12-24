@@ -15,12 +15,18 @@ on:
         description: "Solo le prime N voci, subito (vuoto = giro normale)"
         required: false
         default: ""
+      compito:
+        description: "Compito"
+        required: false
+        type: choice
+        default: raccolta
+        options: [raccolta, controllo]
 
 permissions:
   contents: read
 
 concurrency:
-  group: job-a
+  group: job-a-${{ inputs.compito || 'raccolta' }}
   cancel-in-progress: false
 
 jobs:
@@ -34,7 +40,9 @@ jobs:
           token: ${{ secrets.ARCHIVE_TOKEN }}
           sparse-checkout: |
             arancio/orientamento.py
+            arancio/ricerca.py
             arancio/config/webcam_censimento.csv
+            arancio/config/da_cercare.csv
           sparse-checkout-cone-mode: false
           path: priv
 
@@ -50,8 +58,14 @@ jobs:
           CONTATTO_UA: ${{ secrets.CONTATTO_UA }}
           EVENTO: ${{ inputs.evento }}
           PROVA: ${{ inputs.prova }}
+          COMPITO: ${{ inputs.compito }}
         run: |
           [ -n "$CONTATTO_UA" ] || { echo "::error::Secret CONTATTO_UA mancante"; exit 1; }
+          if [ "${COMPITO:-raccolta}" = controllo ]; then
+            mkdir -p out
+            python priv/arancio/ricerca.py --uscita out
+            exit 0
+          fi
           if [ "${EVENTO:-auto}" = auto ]; then
             if [ "$(date -u +%-H)" -lt 12 ]; then EVENTO=alba; else EVENTO=tramonto; fi
           fi
