@@ -17,6 +17,8 @@ media fra l'M2 di stazione e l'ultima emissione di M3 (forecasts_shadow_m3, 09/2
 stazione, ore oltre 2 °C dal 6,0% al 4,8%, meglio in 26 stazioni su 30. Le ore che l'emissione di M3 non copre
 restano M2; nelle ultime 6 ore coperte il peso di M3 scende a zero, per non fare un gradino. Se l'ultima
 emissione di M3 è più vecchia di MEDIA_M3_MAX_H ore, o MEDIA_M3 = False, si torna all'M2 da solo.
+Dal 25/12/2026 anche l'umidità è la media (ombra 10–24/12, 30 stazioni: 3,69 punti contro 3,98 dell'M2, meglio
+in 26 su 30). Il vento resta M2: M3 ha imparato dagli anemometri Netatmo, spesso riparati, M2 dagli aeroporti (10 m).
 
 Utilizzo:
   python3 scripts/export_static.py
@@ -65,7 +67,7 @@ WIND_NX = 36   # ~0.07° spacing su 2.50° lon
 
 DOCS_DATA = _PROJECT_ROOT / "docs" / "data"
 MAX_AGE_H = 2  # dati oltre questa soglia sono esclusi dalla griglia IDW
-MEDIA_M3 = True        # temperatura = (M2 di stazione + M3) / 2
+MEDIA_M3 = True        # temperatura e umidità = (M2 di stazione + M3) / 2
 MEDIA_M3_MAX_H = 30    # emissione di M3 più vecchia: niente media
 MEDIA_M3_SFUMA_H = 6   # ultime ore coperte da M3: il suo peso scende da 0,5 a 0
 
@@ -108,7 +110,7 @@ def fetch_m2_emission() -> tuple[dict[int, dict], list[dict]] | None:
         try:
             media_m3(rows)
         except Exception as exc:  # la media è facoltativa: senza M3 resta l'M2
-            log.warning(f"media M3 non applicata ({exc}): temperatura M2")
+            log.warning(f"media M3 non applicata ({exc}): resta l'M2")
     lead1 = {
         r["station_id"]: {
             "station_id": r["station_id"], "forecast_at": r["issue_at"], "valid_for": r["valid_for"],
@@ -122,24 +124,23 @@ def fetch_m2_emission() -> tuple[dict[int, dict], list[dict]] | None:
 
 
 def media_m3(rows: list[dict]) -> int:
-    """Temperatura di rows (forecasts_48h) = media con l'ultima emissione di M3 a pari stazione e valid_for.
-    Ritorna quante righe cambia; temp_source diventa "<sorgente>+m3"."""
+    """Temperatura e umidità di rows (forecasts_48h) = media con l'ultima emissione di M3 a pari stazione e valid_for.
+    Ritorna quante righe cambia; temp_source e hum_source diventano "<sorgente>+m3"."""
     c = get_client()
     ultima = c.table("forecasts_shadow_m3").select("issue_at").order("issue_at", desc=True).limit(1).execute().data
     if not ultima:
-        log.warning("media M3: forecasts_shadow_m3 vuota, temperatura M2")
+        log.warning("media M3: forecasts_shadow_m3 vuota, resta l'M2")
         return 0
     issue = datetime.fromisoformat(ultima[0]["issue_at"])
     if datetime.now(timezone.utc) - issue > timedelta(hours=MEDIA_M3_MAX_H):
-        log.warning(f"media M3: ultima emissione {issue:%d/%m %H}Z, vecchia: temperatura M2")
+        log.warning(f"media M3: ultima emissione {issue:%d/%m %H}Z, vecchia: resta l'M2")
         return 0
     m3 = {}
     da = 0
     while True:
-        r = (c.table("forecasts_shadow_m3").select("station_id, valid_for, temperature")
-             .eq("issue_at", ultima[0]["issue_at"]).range(da, da + 999).execute().data)
-        m3.update({(x["station_id"], datetime.fromisoformat(x["valid_for"])): x["temperature"] for x in r
-                   if x["temperature"] is not None})
+        r = (c.table("forecasts_shadow_m3").select("station_id, valid_for, temperature, humidity")
+             .eq("issue_at", ultima[0]["issue_at"]).order("station_id").order("lead_hours").range(da, da + 999).execute().data)
+        m3.update({(x["station_id"], datetime.fromisoformat(x["valid_for"])): x for x in r})
         if len(r) < 1000:
             break
         da += 1000
@@ -149,15 +150,17 @@ def media_m3(rows: list[dict]) -> int:
     n = 0
     for r in rows:
         vf = datetime.fromisoformat(r["valid_for"])
-        t3 = m3.get((r["station_id"], vf))
-        if t3 is None or r["temperature"] is None:
-            continue
+        x = m3.get((r["station_id"], vf))
         w = 0.5 * min(1.0, (fine - vf).total_seconds() / 3600 / MEDIA_M3_SFUMA_H)
-        if w <= 0:
+        if x is None or w <= 0:
             continue
-        r["temperature"] = round((1 - w) * r["temperature"] + w * t3, 2)
-        r["temp_source"] = f"{r.get('temp_source') or 'm2'}+m3"
-        n += 1
+        cambiata = False
+        for campo, src in (("temperature", "temp_source"), ("humidity", "hum_source")):
+            if x[campo] is not None and r[campo] is not None:
+                r[campo] = round((1 - w) * r[campo] + w * x[campo], 2)
+                r[src] = f"{r.get(src) or 'm2'}+m3"
+                cambiata = True
+        n += cambiata
     log.info(f"media M3 (emissione {issue:%d/%m %H}Z): {n}/{len(rows)} righe, stazioni "
              f"{len({r['station_id'] for r in rows if str(r.get('temp_source', '')).endswith('+m3')})}")
     return n
