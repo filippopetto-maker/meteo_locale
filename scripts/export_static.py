@@ -703,11 +703,8 @@ def fetch_lead_rows(days: int = 7) -> list[dict]:
     """Previsioni 1–48 h per l'errore per anticipo, emissioni delle 09 e 21 UTC, nel formato di
     forecasts_shadow (t_m2/t_ifs, h_m2/h_ifs, w_m2/w_ifs).
 
-    Fonte: forecasts_verifica (la previsione pubblicata, scritta da produce_m2) quando copre tutta la
-    finestra, cioè quando la sua emissione più vecchia risale ad almeno days + 2 giorni (il +48 h).
-    Fino ad allora temperatura e umidità vengono dallo shadow M2 (stessi modelli) e il vento
-    dall'archivio, perché lo shadow non lo scrive più dal 31/10/2026."""
-    arch = [
+    Fonte: forecasts_verifica, l'emissione di produce_m2 (M2 prima della media con M3, che si fa all'export)."""
+    return [
         {"station_id": r["station_id"], "valid_for": r["valid_for"], "lead_hours": r["lead_hours"],
          "t_m2": r["temperature"], "t_ifs": r["t_ifs"], "h_m2": r["humidity"], "h_ifs": r["h_ifs"],
          "w_m2": r["wind_speed"], "w_ifs": r["w_ifs"], "issue_at": r["issue_at"]}
@@ -716,12 +713,6 @@ def fetch_lead_rows(days: int = 7) -> list[dict]:
             "station_id, issue_at, valid_for, lead_hours, temperature, t_ifs, humidity, h_ifs, wind_speed, w_ifs",
             days)
     ]
-    oldest = min((datetime.fromisoformat(r["issue_at"]) for r in arch), default=None)
-    if oldest and oldest <= datetime.now(timezone.utc) - timedelta(days=days + 2):
-        return arch
-    shadow = _fetch_valid_window(
-        "forecasts_shadow", "station_id, valid_for, lead_hours, t_m2, t_ifs, h_m2, h_ifs, w_m2, w_ifs", days)
-    return shadow + [{**r, "t_m2": None, "h_m2": None} for r in arch]
 
 
 # Variabile dashboard → (prefisso colonne forecasts_shadow, chiave delle serie)

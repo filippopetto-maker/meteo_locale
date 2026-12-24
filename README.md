@@ -28,8 +28,8 @@ L'errore recente, stazione per stazione, è nella dashboard.
 1. Ogni 30 minuti si raccolgono le osservazioni delle stazioni e si controlla la loro qualità.
 2. Ogni ora si scarica l'ultima corsa del modello globale e M2 applica la correzione locale
    appresa dallo storico, per ogni stazione e per ogni ora fino a +48 h.
-3. Due volte al giorno M3 calcola la sua previsione. Sulle stazioni si unisce a M2: media per temperatura e umidità,
-   solo M3 per il vento. Se M3 manca, resta M2.
+3. Due volte al giorno M3 calcola la sua previsione. Sulle stazioni temperatura e umidità sono la media con M2;
+   il vento resta di M2. Se M3 manca, resta M2.
 4. Per la mappa si corregge ogni cella del Lazio, partendo da ICON-2I (2,2 km) e dal terreno, e la si aggancia
    alle stazioni vicine. Poi il sito statico si ripubblica da solo.
 
