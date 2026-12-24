@@ -7,9 +7,10 @@ on:
     inputs:
       evento:
         description: "Evento"
-        required: true
+        required: false
         type: choice
-        options: [tramonto, alba]
+        default: auto                  # auto: prima delle 12 UTC alba, dopo tramonto
+        options: [auto, tramonto, alba]
       prova:
         description: "Solo le prime N voci, subito (vuoto = giro normale)"
         required: false
@@ -51,6 +52,9 @@ jobs:
           PROVA: ${{ inputs.prova }}
         run: |
           [ -n "$CONTATTO_UA" ] || { echo "::error::Secret CONTATTO_UA mancante"; exit 1; }
+          if [ "${EVENTO:-auto}" = auto ]; then
+            if [ "$(date -u +%-H)" -lt 12 ]; then EVENTO=alba; else EVENTO=tramonto; fi
+          fi
           mkdir -p out
           python priv/arancio/orientamento.py raccogli --evento "$EVENTO" --uscita out ${PROVA:+--prova "$PROVA"}
 
