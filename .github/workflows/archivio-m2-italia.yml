@@ -1,0 +1,51 @@
+name: Archivio corse M2 Italia (da Open-Meteo su AWS)
+
+# Corse vere di ICON-2I e IFS 00/12 UTC sull'Italia con i campi di M2 (scripts/archivio_m2_italia.py), nelle
+# release private m2-italia-AAAA-MM. Parte dalla corsa più vecchia: AWS tiene solo gli ultimi ~93 giorni.
+# Riprendibile: salta le corse già caricate. Primo giro ~20 GB, poi ~230 MB al giorno.
+# A mano (workflow_dispatch); dopo il primo giro basta un cronjob al giorno su cron-job.org, body {"ref":"main"}.
+on:
+  workflow_dispatch:
+    inputs:
+      dal:
+        description: "Prima data (AAAA-MM-GG), vuoto = 95 giorni fa"
+        required: false
+      al:
+        description: "Ultima data (AAAA-MM-GG), vuoto = oggi"
+        required: false
+
+# Le release stanno in metek-core (privato): il token del job non serve a scrivere qui.
+permissions:
+  contents: read
+
+concurrency:
+  group: archivio-m2-italia
+  cancel-in-progress: false
+
+jobs:
+  archivia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/archivio_corse.py
+            scripts/archivio_m2_italia.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dipendenze
+        run: pip install "numpy<2.3" omfiles==1.2.0 s3fs
+
+      - name: Archivia e carica
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          DAL: ${{ inputs.dal }}
+          AL: ${{ inputs.al }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Secret ARCHIVE_TOKEN mancante (PAT con Contents: read and write su metek-core)"; exit 1; }
+          python scripts/archivio_m2_italia.py --uscita corse --carica --minuti 300 ${DAL:+--dal "$DAL"} ${AL:+--al "$AL"}
