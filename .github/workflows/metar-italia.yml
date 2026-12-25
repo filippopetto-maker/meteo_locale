@@ -1,0 +1,38 @@
+name: Storico METAR Italia
+
+# Solo a mano: METAR di tutti gli aeroporti italiani dal 13/04/2025 (scripts/metar_italia.py) nella release privata
+# m2-italia-metar di metek-core. Non usa Netatmo.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metar-italia
+  cancel-in-progress: false
+
+jobs:
+  scarica:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/metar_italia.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Scarica
+        run: python scripts/metar_italia.py --cartella metar
+      - name: Salva nella release privata
+        if: always() && hashFiles('metar/*.csv.gz') != ''
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          GH_REPO: filippopetto-maker/metek-core
+        run: |
+          gh release view m2-italia-metar > /dev/null 2>&1 || gh release create m2-italia-metar \
+            --title "METAR Italia per M2" --notes "scripts/metar_italia.py. Fonte: Iowa Environmental Mesonet." --latest=false
+          gh release upload m2-italia-metar metar/elenco.json metar/*.csv.gz --clobber
