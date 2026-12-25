@@ -15,7 +15,8 @@ input ECMWF IFS della produzione e della prova in ombra. Scrive:
 Per ogni variabile si registra da dove viene il valore (colonne *_source):
   temperatura  m2c    M2b (model/m2b/) corretto con il proprio errore medio per stazione × ora UTC
                       (m2b_self_bias, ≥7 giorni di storia in forecasts_shadow_m2b, che resta acceso per questo)
-               m2b    M2b senza correzione, dove la storia non basta
+                      (solo se self_correction.lambda > 0 in meta.json; spenta dal modello del 30/11/2026)
+               m2b    M2b senza correzione
                m2     M2 (model/m2/), ripiego se M2b non dà valore (es. bias_features illeggibile)
                e      IFS − bias da bias_table (ripiego se M2 non dà valore)
                v1     modello attuale (stazioni escluse da M2, es. Sigillo)
@@ -95,7 +96,7 @@ class BModels:
             sc = m2b.meta.get("self_correction", {})
             self.self_bias = {(r["station_id"], r["hour_utc"]): r["bias"]
                               for r in db.get_m2b_self_bias(issue_at.date(), int(sc.get("days", 30)))
-                              if r["n_days"] >= m2b.self_min_days and r["bias"] is not None}
+                              if r["n_days"] >= m2b.self_min_days and r["bias"] is not None} if m2b.self_lambda else {}
             self.m2b = m2b
         except Exception as exc:
             logger.error(f"M2b non disponibile, ripiego su M2: {exc}")

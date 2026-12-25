@@ -73,7 +73,7 @@ def run(leads: list[int], dry_run: bool) -> None:
     if age > 2:
         logger.warning(f"bias_features vecchia di {age} giorni (window_end {window_end:%Y-%m-%d})")
     sc = m2b.meta.get("self_correction", {})
-    self_bias = load_self_bias(issue_at, int(sc.get("days", 30)), m2b.self_min_days)
+    self_bias = load_self_bias(issue_at, int(sc.get("days", 30)), m2b.self_min_days) if m2b.self_lambda else {}
     excluded = set(m2b.meta["excluded_stations"])
     stations = sorted((s for s in db.get_active_stations() if s["id"] not in excluded), key=lambda s: s["id"])
     logger.info(f"Emissione {issue_at:%Y-%m-%d %H:%M}Z, {len(stations)} stazioni, lead {leads[0]}–{leads[-1]}, "
