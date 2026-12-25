@@ -3,8 +3,11 @@ name: Archivio corse M2 Italia (da Open-Meteo su AWS)
 # Corse vere di ICON-2I e IFS 00/12 UTC sull'Italia con i campi di M2 (scripts/archivio_m2_italia.py), nelle
 # release private m2-italia-AAAA-MM. Parte dalla corsa più vecchia: AWS tiene solo gli ultimi ~93 giorni.
 # Riprendibile: salta le corse già caricate. Primo giro ~20 GB, poi ~230 MB al giorno.
-# A mano (workflow_dispatch); dopo il primo giro basta un cronjob al giorno su cron-job.org, body {"ref":"main"}.
+# Ogni giorno alle 02:23 UTC con lo schedule di GitHub: può saltare un giro, ma il successivo recupera da solo
+# (c'è margine: ~93 giorni). A mano (workflow_dispatch) per un periodo preciso.
 on:
+  schedule:
+    - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
       dal:
