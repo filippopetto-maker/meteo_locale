@@ -1,0 +1,40 @@
+name: Censimento sensori zone Italia
+
+# Solo a mano: conta Netatmo e METAR nelle zone candidate per M2 fuori dal Lazio (scripts/censimento_sensori.py).
+# Nel log solo conteggi; l'elenco delle stazioni va nella release privata m2-italia-sensori di metek-core.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: censimento-sensori
+  cancel-in-progress: false
+
+jobs:
+  censimento:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dipendenze
+        run: pip install -r requirements.txt omfiles==1.2.0 s3fs
+      - name: Conta
+        env:
+          NETATMO_CLIENT_ID: ${{ secrets.NETATMO_CLIENT_ID }}
+          NETATMO_CLIENT_SECRET: ${{ secrets.NETATMO_CLIENT_SECRET }}
+          NETATMO_REFRESH_TOKEN: ${{ secrets.NETATMO_REFRESH_TOKEN }}
+        run: python scripts/censimento_sensori.py --uscita sensori_zone.json
+      - name: Salva nella release privata
+        if: always() && hashFiles('sensori_zone.json') != ''
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+          GH_REPO: filippopetto-maker/metek-core
+        run: |
+          gh release view m2-italia-sensori > /dev/null 2>&1 || gh release create m2-italia-sensori \
+            --title "Sensori zone M2 Italia" --notes "Censimento (scripts/censimento_sensori.py)." --latest=false
+          gh release upload m2-italia-sensori sensori_zone.json --clobber
