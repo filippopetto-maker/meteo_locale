@@ -1,0 +1,33 @@
+name: Storico Netatmo zone M2 Italia
+
+# Solo a mano: storico orario di 60 Netatmo per zona (Emilia, Adige, Puglia), scripts/netatmo_zone.py, nella release
+# privata m2-italia-sensori di metek-core. ~3000 chiamate, ~8 ore: un giro dura al massimo 5 h 20 min, poi si rilancia
+# (riprende da dove era). Se ne può mettere uno in coda subito: parte quando finisce il primo.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netatmo-zone
+  cancel-in-progress: false
+
+jobs:
+  scarica:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dipendenze
+        run: pip install pandas pyarrow requests "numpy<2.3" omfiles==1.2.0 s3fs
+      - name: Scarica
+        env:
+          NETATMO_CLIENT_ID: ${{ secrets.NETATMO_CLIENT_ID }}
+          NETATMO_CLIENT_SECRET: ${{ secrets.NETATMO_CLIENT_SECRET }}
+          NETATMO_REFRESH_TOKEN: ${{ secrets.NETATMO_REFRESH_TOKEN }}
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+        run: python scripts/netatmo_zone.py --cartella lavoro --minuti 320
