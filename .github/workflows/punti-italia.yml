@@ -1,0 +1,39 @@
+name: ICON e IFS nei punti M2 Italia
+
+# Solo a mano: serie orarie di ICON-2I e IFS nei punti di sensori e aeroporti (scripts/punti_italia.py), nella release
+# privata m2-italia-punti di metek-core. Legge AWS, non usa Netatmo.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: punti-italia
+  cancel-in-progress: false
+
+jobs:
+  estrai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+      GH_REPO: filippopetto-maker/metek-core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dipendenze
+        run: pip install pandas requests "numpy<2.3" omfiles==1.2.0 s3fs
+      - name: Punti dalle release private
+        run: |
+          gh release download m2-italia-sensori -p sensori_zone.json -D ingresso
+          gh release download m2-italia-metar -p elenco.json -D ingresso
+      - name: Estrai
+        run: python scripts/punti_italia.py --sensori ingresso/sensori_zone.json --aeroporti ingresso/elenco.json --cartella punti
+      - name: Salva nella release privata
+        run: |
+          gh release view m2-italia-punti > /dev/null 2>&1 || gh release create m2-italia-punti \
+            --title "ICON e IFS nei punti M2 Italia" --notes "scripts/punti_italia.py. Fonte: Open-Meteo su AWS." --latest=false
+          gh release upload m2-italia-punti punti/* --clobber
