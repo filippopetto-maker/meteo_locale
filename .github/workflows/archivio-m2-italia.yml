@@ -3,9 +3,14 @@ name: Archivio corse M2 Italia (da Open-Meteo su AWS)
 # Corse vere di ICON-2I e IFS 00/12 UTC sull'Italia con i campi di M2 (scripts/archivio_m2_italia.py), nelle
 # release private m2-italia-AAAA-MM. Parte dalla corsa più vecchia: AWS tiene solo gli ultimi ~93 giorni.
 # Riprendibile: salta le corse già caricate. Primo giro ~20 GB, poi ~230 MB al giorno.
-# Ogni giorno alle 02:23 UTC con lo schedule di GitHub: può saltare un giro, ma il successivo recupera da solo
-# (c'è margine: ~93 giorni). A mano (workflow_dispatch) per un periodo preciso.
+# Parte ogni giorno quando finisce bias-table.yml (04:00 UTC, avviato da cron-job.org), anche se quello fallisce:
+# niente cronjob in più. Il nome qui sotto deve restare uguale al "name:" di bias-table.yml.
+# Di riserva lo schedule di GitHub, che può saltare giri. Se un giro salta, il successivo recupera (~93 giorni di
+# margine). A mano (workflow_dispatch) per un periodo preciso.
 on:
+  workflow_run:
+    workflows: ["Bias table IFS − Netatmo (ombra M2)"]
+    types: [completed]
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
