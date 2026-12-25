@@ -13,6 +13,7 @@ sensori_zone.json e gli aeroporti da elenco.json. Uscita: punti.json, icon.npz, 
 nel tempo; si leggono con leggi()). Nel log solo conteggi.
 
     python scripts/punti_italia.py --sensori sensori_zone.json --aeroporti elenco.json --cartella punti
+    python scripts/punti_italia.py --reti --cartella punti     # anemometri di Bolzano e Trento → *_reti.npz
 """
 
 from __future__ import annotations
@@ -87,6 +88,20 @@ def punti(sensori: Path, aeroporti: Path) -> pd.DataFrame:
     return p[p.lat.between(34, 48.5) & p.lon.between(3.5, 21.5)].reset_index(drop=True)
 
 
+def punti_reti(dal: str) -> pd.DataFrame:
+    """Anemometri delle province di Bolzano e Trento (elenco pubblico dell'Open Data Hub) con dati dopo `dal`."""
+    import requests
+    r = []
+    for rete, tipo in (("SIAG", "wind-speed"), ("meteotrentino", "wind10m_speed")):
+        q = requests.get(f"https://mobility.api.opendatahub.com/v2/flat/MeteoStation/{tipo}/latest", timeout=120,
+                         params={"limit": -1, "where": f'sorigin.eq."{rete}"', "select": "scode,scoordinate,mvalidtime"})
+        q.raise_for_status()
+        r += [{"id": f"{rete}:{x['scode']}", "tipo": "rete", "zona": rete, "fascia": None, "lat": x["scoordinate"]["y"],
+               "lon": x["scoordinate"]["x"], "quota": None}
+              for x in q.json()["data"] if x.get("scoordinate") and x["mvalidtime"][:10] >= dal]
+    return pd.DataFrame(r).drop_duplicates("id").sort_values("id").reset_index(drop=True)
+
+
 def estrai(nome: str, p: pd.DataFrame, dal: str, al: str, scadenza: float, processi: int = 4) -> tuple[dict, dict]:
     """({variabile: interi (punti, tempo)} più ore e id, conteggi)."""
     import omfiles
@@ -145,21 +160,25 @@ def estrai(nome: str, p: pd.DataFrame, dal: str, al: str, scadenza: float, proce
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sensori", type=Path, required=True)
-    ap.add_argument("--aeroporti", type=Path, required=True)
+    ap.add_argument("--sensori", type=Path)
+    ap.add_argument("--aeroporti", type=Path)
+    ap.add_argument("--reti", action="store_true", help="anemometri di Bolzano e Trento al posto di sensori e aeroporti")
     ap.add_argument("--cartella", type=Path, required=True)
     ap.add_argument("--dal", default="2025-04-13")
     ap.add_argument("--al", default="2026-12-25", help="escluso")
     ap.add_argument("--minuti", type=float, default=150)
     a = ap.parse_args()
+    if not a.reti and not (a.sensori and a.aeroporti):
+        ap.error("servono --sensori e --aeroporti, oppure --reti")
+    coda = "_reti" if a.reti else ""
     a.cartella.mkdir(parents=True, exist_ok=True)
-    p = punti(a.sensori, a.aeroporti)
-    p.to_json(a.cartella / "punti.json", orient="records")
+    p = punti_reti(a.dal) if a.reti else punti(a.sensori, a.aeroporti)
+    p.to_json(a.cartella / f"punti{coda}.json", orient="records")
     print(f"punti {len(p)}:", p.groupby(p.zona.fillna("aeroporti")).size().to_dict(), flush=True)
     for nome in SRC:
         t = time.time()
         dati, c = estrai(nome, p, a.dal, a.al, t + a.minuti * 60)
-        f = a.cartella / f"{nome}.npz"
+        f = a.cartella / f"{nome}{coda}.npz"
         np.savez_compressed(f, **dati)
         print(f"{nome}: {len(dati['ore'])} istanti, file letti {c['file']} ({c['GB']:.0f} GB), assenti {c['assenti']}, "
               f"più vuoti {c['vuoti_max']}, uscita {f.stat().st_size / 1e6:.0f} MB, {(time.time() - t) / 60:.1f} min",
