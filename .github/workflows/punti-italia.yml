@@ -5,10 +5,11 @@ name: ICON e IFS nei punti M2 Italia
 on:
   workflow_dispatch:
     inputs:
-      reti:
-        description: "Solo gli anemometri di Bolzano e Trento (file *_reti)"
-        type: boolean
-        default: false
+      gruppo:
+        description: "Punti da estrarre: ognuno ha i suoi file (principali, *_reti di Bolzano e Trento, *_arpae)"
+        type: choice
+        options: [principali, reti, arpae]
+        default: principali
 
 permissions:
   contents: read
@@ -32,13 +33,13 @@ jobs:
       - name: Dipendenze
         run: pip install pandas requests "numpy<2.3" omfiles==1.2.0 s3fs
       - name: Punti dalle release private
-        if: ${{ !inputs.reti }}
+        if: ${{ inputs.gruppo == 'principali' }}
         run: |
           gh release download m2-italia-sensori -p sensori_zone.json -D ingresso
           gh release download m2-italia-metar -p elenco.json -D ingresso
       - name: Estrai
         env:
-          PUNTI: ${{ inputs.reti && '--reti' || '--sensori ingresso/sensori_zone.json --aeroporti ingresso/elenco.json' }}
+          PUNTI: ${{ inputs.gruppo == 'reti' && '--reti' || inputs.gruppo == 'arpae' && '--arpae' || '--sensori ingresso/sensori_zone.json --aeroporti ingresso/elenco.json' }}
         run: python scripts/punti_italia.py $PUNTI --cartella punti
       - name: Salva nella release privata
         run: |

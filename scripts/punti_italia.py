@@ -14,6 +14,7 @@ nel tempo; si leggono con leggi()). Nel log solo conteggi.
 
     python scripts/punti_italia.py --sensori sensori_zone.json --aeroporti elenco.json --cartella punti
     python scripts/punti_italia.py --reti --cartella punti     # anemometri di Bolzano e Trento → *_reti.npz
+    python scripts/punti_italia.py --arpae --cartella punti    # stazioni di Arpae Emilia-Romagna → *_arpae.npz
 """
 
 from __future__ import annotations
@@ -102,6 +103,47 @@ def punti_reti(dal: str) -> pd.DataFrame:
     return pd.DataFrame(r).drop_duplicates("id").sort_values("id").reset_index(drop=True)
 
 
+ARPAE = "https://dati-simc.arpae.it/opendata/osservati/meteo/storico"
+
+
+def _stazioni_arpae(mese: str) -> dict[str, tuple]:
+    """{rete:lon_lat: (rete, lat, lon, quota)} di chi misura temperatura (2 m) o vento in un mese dell'archivio."""
+    import gzip
+    import io
+    import requests
+    for k in range(5):
+        try:
+            q = requests.get(f"{ARPAE}/{mese}.json.gz", timeout=180)
+            q.raise_for_status()
+            break
+        except requests.RequestException:
+            if k == 4:
+                raise
+            time.sleep(5 * (k + 1))
+    r = {}
+    for riga in gzip.open(io.BytesIO(q.content), "rb"):
+        # una lettura ogni 6 ore basta per l'elenco
+        if not any(h in riga[:260] for h in (b'T00:00:00Z"', b'T06:00:00Z"', b'T12:00:00Z"', b'T18:00:00Z"')):
+            continue
+        if b'"B12101"' not in riga and b'"B11002"' not in riga:
+            continue
+        x = json.loads(riga)
+        fisse = next((d["vars"] for d in x["data"] if "timerange" not in d), {})
+        r[f"{x['network']}:{x['lon']}_{x['lat']}"] = (x["network"], x["lat"] / 1e5, x["lon"] / 1e5,
+                                                       fisse.get("B07030", {}).get("v"))
+    return r
+
+
+def punti_arpae(dal: str, al: str) -> pd.DataFrame:
+    """Stazioni della rete di Arpae presenti in almeno un mese su tre del periodo (archivio pubblico)."""
+    mesi = [str(m) for m in pd.period_range(dal, pd.Timestamp(al) - pd.Timedelta(days=1), freq="M")]
+    r = {}
+    for m in sorted({*mesi[::3], mesi[-1]}):
+        r.update(_stazioni_arpae(m))
+    return pd.DataFrame([{"id": k, "tipo": "rete", "zona": "arpae", "fascia": v[0], "lat": v[1], "lon": v[2], "quota": v[3]}
+                         for k, v in sorted(r.items())])
+
+
 def estrai(nome: str, p: pd.DataFrame, dal: str, al: str, scadenza: float, processi: int = 4) -> tuple[dict, dict]:
     """({variabile: interi (punti, tempo)} più ore e id, conteggi)."""
     import omfiles
@@ -163,16 +205,17 @@ def main() -> int:
     ap.add_argument("--sensori", type=Path)
     ap.add_argument("--aeroporti", type=Path)
     ap.add_argument("--reti", action="store_true", help="anemometri di Bolzano e Trento al posto di sensori e aeroporti")
+    ap.add_argument("--arpae", action="store_true", help="stazioni di Arpae Emilia-Romagna")
     ap.add_argument("--cartella", type=Path, required=True)
     ap.add_argument("--dal", default="2025-04-13")
     ap.add_argument("--al", default="2026-12-25", help="escluso")
     ap.add_argument("--minuti", type=float, default=150)
     a = ap.parse_args()
-    if not a.reti and not (a.sensori and a.aeroporti):
-        ap.error("servono --sensori e --aeroporti, oppure --reti")
-    coda = "_reti" if a.reti else ""
+    if not (a.reti or a.arpae) and not (a.sensori and a.aeroporti):
+        ap.error("servono --sensori e --aeroporti, oppure --reti o --arpae")
+    coda = "_reti" if a.reti else "_arpae" if a.arpae else ""
     a.cartella.mkdir(parents=True, exist_ok=True)
-    p = punti_reti(a.dal) if a.reti else punti(a.sensori, a.aeroporti)
+    p = punti_reti(a.dal) if a.reti else punti_arpae(a.dal, a.al) if a.arpae else punti(a.sensori, a.aeroporti)
     p.to_json(a.cartella / f"punti{coda}.json", orient="records")
     print(f"punti {len(p)}:", p.groupby(p.zona.fillna("aeroporti")).size().to_dict(), flush=True)
     for nome in SRC:
