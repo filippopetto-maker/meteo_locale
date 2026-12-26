@@ -56,6 +56,7 @@ jobs:
       - name: Raccolta
         env:
           CONTATTO_UA: ${{ secrets.CONTATTO_UA }}
+          CHIAVE_B: ${{ secrets.CHIAVE_B }}
           EVENTO: ${{ inputs.evento }}
           PROVA: ${{ inputs.prova }}
           COMPITO: ${{ inputs.compito }}
