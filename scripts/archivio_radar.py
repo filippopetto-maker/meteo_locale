@@ -40,6 +40,7 @@ ITALIA = dict(lat_min=35.5, lat_max=47.5, lon_min=6.0, lon_max=19.0)       # = a
 PASSO_CELLA = 0.05
 PAUSA_S = 0.5
 ATTESA_BLOCCO_S = 900
+ORE_SONDA = (12, 11, 9, 6, 3)
 
 logger = logging.getLogger("archivio_radar")
 _sessione = requests.Session()
@@ -92,17 +93,37 @@ def scarica_passo(t: pd.Timestamp):
 
 
 def disponibile(t: pd.Timestamp) -> bool:
-    r = richiesta(t)
-    return r.ok and "url" in r.text
+    """Il passo t è nell'API? Assente solo se l'API lo dice; un guasto passeggero si riprova, poi il giro fallisce."""
+    for tentativo in range(4):
+        try:
+            r = richiesta(t)
+            if r.ok and "url" in r.text:
+                return True
+            if r.ok or r.status_code == 404 or "HeadObject" in r.text:
+                return False
+            motivo = f"HTTP {r.status_code}"
+        except requests.RequestException as e:
+            motivo = str(e)[:100]
+        attesa = 10 * (tentativo + 1)
+        logger.warning(f"{t}: {motivo}, riprovo tra {attesa} s")
+        time.sleep(attesa)
+    raise RuntimeError(f"radar-api: nessuna risposta valida per {t}")
+
+
+def giorno_disponibile(d: pd.Timestamp) -> bool:
+    """Il giorno d è nello storico? Basta un passo fra mezzogiorno e le ore prima: un passo solo può mancare per caso
+    (il 26/12/2026 saltò così un giorno intero). Mai dopo mezzogiorno: il giorno al bordo dello storico, con le sole
+    ultime ore, va lasciato perdere."""
+    return any(disponibile(d + pd.Timedelta(hours=h)) for h in ORE_SONDA)
 
 
 def primo_giorno(t0: pd.Timestamp, t1: pd.Timestamp) -> pd.Timestamp:
-    """Primo giorno in [t0, t1) ancora nello storico dell'API (ricerca binaria su mezzogiorno)."""
+    """Primo giorno in [t0, t1) ancora nello storico dell'API (ricerca binaria)."""
     giorni = pd.date_range(t0.normalize(), t1, freq="D", inclusive="left")
     lo, hi = 0, len(giorni)
     while lo < hi:
         m = (lo + hi) // 2
-        if disponibile(giorni[m] + pd.Timedelta(hours=12)):
+        if giorno_disponibile(giorni[m]):
             hi = m
         else:
             lo = m + 1
