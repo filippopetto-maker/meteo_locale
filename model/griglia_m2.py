@@ -99,6 +99,11 @@ async def _leggi(fs, src: dict, run: datetime, box, sem) -> dict[str, np.ndarray
 
     arrs = await asyncio.gather(*[var(v) for v in src["vars"]])
     out = dict(zip(src["vars"], arrs))
+    # la radiazione è la media del passo prima: su AWS manca l'istante della corsa e il file comincia da un passo
+    # dopo (fino al 27/12/2026 era letta 3 h troppo presto). Al passo 0 si ripete il primo valore
+    sw = out.get("shortwave_radiation")
+    if sw is not None and sw.shape[2] == out["temperature_2m"].shape[2] - 1:
+        out["shortwave_radiation"] = np.concatenate([sw[:, :, :1], sw], axis=2)
     out["_i0"], out["_j0"] = i0, j0
     return out
 

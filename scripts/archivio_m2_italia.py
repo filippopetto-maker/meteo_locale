@@ -86,6 +86,10 @@ def leggi_corsa(f, campi=None) -> dict[str, np.ndarray]:
                 continue
             x = np.cumsum(z[k], axis=0, dtype="int16")
             out[k] = np.where(x == MANCA, np.nan, x * np.float32(z[f"passo_{k}"])).astype("float32")
+            if k == "shortwave_radiation":
+                # media dell'ora (o delle 3 h) prima: su AWS manca l'istante della corsa e il file comincia da un passo
+                # dopo (controllato con l'archivio continuo, 27/12/2026: con lo spostamento lo scarto è zero)
+                out[k] = np.concatenate([np.full_like(out[k][:1], np.nan), out[k]])[:len(z["tempi"])]
     return out
 
 
