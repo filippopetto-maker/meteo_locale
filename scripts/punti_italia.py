@@ -14,6 +14,7 @@ nel tempo; si leggono con leggi()). Nel log solo conteggi.
 
     python scripts/punti_italia.py --sensori sensori_zone.json --aeroporti elenco.json --cartella punti
     python scripts/punti_italia.py --reti --cartella punti     # anemometri di Bolzano e Trento → *_reti.npz
+    python scripts/punti_italia.py --lista lomb/stazioni.json --cartella punti_lombardia
     python scripts/punti_italia.py --arpae --cartella punti    # stazioni di Arpae Emilia-Romagna → *_arpae.npz
 """
 
@@ -181,6 +182,8 @@ def estrai(nome: str, p: pd.DataFrame, dal: str, al: str, scadenza: float, proce
             t.flush()
             campo = np.asarray(omfiles.OmFileReader(t.name)[r0:r1, c0:c1, :], "float32")
         x = interpola(campo, pesi, gradi=v.startswith("wind_direction"))
+        if v == "snow_depth":
+            x = np.minimum(x, 30.0)                           # ghiacciai: ICON supera i 32 m, fuori scala per int16
         k = c * per + np.arange(x.shape[1]) * s["passo"]
         dentro = (k >= ore[0]) & (k <= ore[-1])
         q = np.rint(x[:, dentro] / s["var"][v])
@@ -206,16 +209,20 @@ def main() -> int:
     ap.add_argument("--aeroporti", type=Path)
     ap.add_argument("--reti", action="store_true", help="anemometri di Bolzano e Trento al posto di sensori e aeroporti")
     ap.add_argument("--arpae", action="store_true", help="stazioni di Arpae Emilia-Romagna")
+    ap.add_argument("--lista", type=Path, help="elenco qualsiasi di stazioni (json: id, lat, lon, quota): stazioni_lombardia.py")
     ap.add_argument("--cartella", type=Path, required=True)
     ap.add_argument("--dal", default="2025-04-13")
     ap.add_argument("--al", default="2026-12-25", help="escluso")
     ap.add_argument("--minuti", type=float, default=150)
     a = ap.parse_args()
-    if not (a.reti or a.arpae) and not (a.sensori and a.aeroporti):
-        ap.error("servono --sensori e --aeroporti, oppure --reti o --arpae")
+    if not (a.reti or a.arpae or a.lista) and not (a.sensori and a.aeroporti):
+        ap.error("servono --sensori e --aeroporti, oppure --reti, --arpae o --lista")
     coda = "_reti" if a.reti else "_arpae" if a.arpae else ""
     a.cartella.mkdir(parents=True, exist_ok=True)
-    p = punti_reti(a.dal) if a.reti else punti_arpae(a.dal, a.al) if a.arpae else punti(a.sensori, a.aeroporti)
+    if a.lista:
+        p = pd.read_json(a.lista).assign(tipo="rete", zona="lista", fascia=None).sort_values("id").reset_index(drop=True)
+    else:
+        p = punti_reti(a.dal) if a.reti else punti_arpae(a.dal, a.al) if a.arpae else punti(a.sensori, a.aeroporti)
     p.to_json(a.cartella / f"punti{coda}.json", orient="records")
     print(f"punti {len(p)}:", p.groupby(p.zona.fillna("aeroporti")).size().to_dict(), flush=True)
     for nome in SRC:

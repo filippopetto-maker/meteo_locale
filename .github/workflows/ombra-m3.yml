@@ -64,3 +64,12 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: |
           python model/ombra_m3.py ${CORSA:+--corsa "$CORSA"} $DRY_RUN
+
+      # a quest'ora la corsa è completa su AWS: parte anche l'ombra di M2 Italia, che gira in metek-core
+      # (ombra-italia.yml). Niente cronjob in più; se non riesce, M3 non ne risente.
+      - name: Avvia l'ombra di M2 Italia
+        if: ${{ always() && !inputs.dry_run }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.ARCHIVE_TOKEN }}
+        run: gh api -X POST repos/filippopetto-maker/metek-core/dispatches -f event_type=ombra-italia
