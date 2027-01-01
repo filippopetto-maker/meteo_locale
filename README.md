@@ -53,7 +53,8 @@ e sperimentazione non sono pubblici.
   [ItaliaMeteo](https://www.agenziaitaliameteo.it/) e ARPAE
 - Osservazioni: stazioni [Netatmo](https://weathermap.netatmo.com/) e METAR aeroportuali
   (Iowa Environmental Mesonet)
-- Radar sulla mappa: [RainViewer](https://www.rainviewer.com/)
+- Radar sulla mappa: [Protezione Civile, Radar-DPC](https://dpc-radar.readthedocs.io/it/latest/), immagini elaborate sotto
+  licenza [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.it)
 - Mappa di base: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors,
   © [CARTO](https://carto.com/attributions); nella vista 3D [OpenFreeMap](https://openfreemap.org/) e rilievo
   [Copernicus](https://dataspace.copernicus.eu/) GLO-90

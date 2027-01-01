@@ -157,6 +157,19 @@ jobs:
             cp data/sst_cache.json docs/data/sst_cache.json
           fi
 
+      # Radar DPC (1/2027, prima RainViewer dal browser): riprende le immagini dal sito live e aggiunge le scansioni
+      # nuove, in ogni mode perché il deploy sostituisce tutto il sito. Se l'API non risponde si pubblica lo stesso.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Radar DPC (radar/*.png, radar.json)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          pip install -q numpy requests rasterio pillow
+          python3 scripts/radar_sito.py --uscita docs/data/radar --sito "$SITE_DATA_URL"
+
       # Ultima barriera: se un file manca o è malformato il job fallisce e
       # online resta la versione precedente del sito (come oggi quando
       # l'export fallisce e non c'è nulla da committare).

@@ -1,22 +1,21 @@
 (function () {
   'use strict';
 
-  // Redesign "Metek" attivo SOLO in PWA standalone — stesso check di app.js, indipendente
-  // (nessuna dipendenza cross-file: radar.js gira anche da solo prima che app.js finisca).
-  const isPWA = document.documentElement.classList.contains('is-pwa');
-
-  const META_URL   = 'https://api.rainviewer.com/public/weather-maps.json';
-  const COLOR_SCHEME     = 2;     // "Universal Blue" — verificato su rainviewer.com/api/color-schemes.html
-  const TILE_OPTIONS     = '1_1'; // smooth=1, snow=1
-  const TILE_SIZE         = 256;
-  const MAX_NATIVE_ZOOM   = 7; // oltre, RainViewer risponde con un placeholder "Zoom Level Not Supported"
+  // Radar della Protezione Civile (DPC), preparato da scripts/radar_sito.py a ogni aggiornamento del sito:
+  // un'immagine per scansione, servita da noi (1/2027, prima RainViewer)
+  const BASE     = 'data/radar/';
+  const META_URL = BASE + 'radar.json';
+  const ATTRIBUZIONE = 'Radar: <a href="https://dpc-radar.readthedocs.io/it/latest/" target="_blank" rel="noopener">' +
+    'Protezione Civile, Radar-DPC</a>, elaborato, <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.it" target="_blank" rel="noopener">CC BY-SA 4.0</a>';
+  const FERMO_S   = 60 * 60;       // oltre un'ora la barra dice «Fermo alle»
+  const SCADUTO_S = 3 * 60 * 60;   // oltre tre ore il radar non si mostra
   const OPACITY           = 0.6;
   const PLAY_INTERVAL_MS  = 500;
   const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
   let map = null;
-  let frames = [];        // [{ time, path, kind: 'past'|'nowcast', url }]
-  let nowIndex = -1;      // indice dell'ultimo frame 'past' == "adesso"
+  let frames = [];        // [{ time, path, url, bounds }]
+  let nowIndex = -1;      // indice dell'ultima scansione
   let currentIndex = -1;
   let tileLayer = null;
   let playTimer = null;
@@ -29,11 +28,8 @@
   let elTimeline, elPlayBtn, elSlider, elNowMarker,
       elLabelStart, elLabelNow, elLabelEnd, elUnavailable, elControls;
 
-  // Disclaimer del dato radar — in PWA il nowcast non esiste più (solo `past`), quindi la
-  // frase sul nowcast va tolta; nel pannello legacy il nowcast c'è ancora, disclaimer invariato.
-  const RADAR_DISCLAIMER = isPWA
-    ? `Dato di osservazione radar esterno (RainViewer), non previsione del modello MOS. Risoluzione aggregata ~1-2 km.`
-    : `Dato di osservazione radar esterno (RainViewer), non previsione del modello MOS. Risoluzione aggregata ~1-2 km. I frame oltre 'Adesso' sono nowcast estrapolato, non output del nostro modello.`;
+  const RADAR_DISCLAIMER = 'Pioggia osservata dai radar della Protezione Civile, non previsione e non allerta ufficiale. ' +
+    'Dove il radar non vede, la mappa resta senza colori.';
 
   function buildDom() {
     elTimeline = document.createElement('div');
@@ -41,7 +37,7 @@
     elTimeline.className = 'radar-timeline';
     elTimeline.style.display = 'none';
     // PWA e PC (dal 22/11): card compatta come la barra Ora/+48 h — play, cursore e ora del fotogramma su una riga,
-    // sotto la scala colori (spostata qui da app.js). Credito RainViewer nell'attribuzione della mappa.
+    // sotto la scala colori (spostata qui da app.js). Fonte e licenza qui: sul telefono la card copre l'attribuzione della mappa.
     elTimeline.innerHTML =
       `<div class="radar-timeline-row" id="radar-controls">` +
       `<button id="radar-play" class="radar-play-btn" title="Play/Pausa" type="button">▶</button>` +
@@ -53,6 +49,7 @@
       `</div>` +
       `<div id="radar-labels-row" hidden><span id="radar-label-start"></span><span id="radar-label-end"></span></div>` +
       `<div class="radar-legend-slot"></div>` +
+      `<div class="radar-credit" id="radar-credit">${ATTRIBUZIONE}</div>` +
       `<div id="radar-unavailable" class="radar-unavailable" style="display:none">⚠️ Radar non disponibile</div>`;
     document.body.appendChild(elTimeline);
 
@@ -86,10 +83,6 @@
   }
 
   // ─── Fetch & costruzione frame ────────────────────────────────────────
-  function buildUrl(host, path) {
-    return `${host}${path}/${TILE_SIZE}/{z}/{x}/{y}/${COLOR_SCHEME}/${TILE_OPTIONS}.png`;
-  }
-
   // Elenco dei fotogrammi: scaricato in anticipo all'avvio (prefetch) e tenuto 5 minuti, così il
   // passaggio al Radar non aspetta la rete (~0,8 s di mappa vuota, 8/11)
   const META_TTL_MS = 5 * 60 * 1000;
@@ -101,30 +94,26 @@
   }
   async function fetchRadarFramesNow() {
     try {
-      const res = await fetch(META_URL);
-      if (!res.ok) throw new Error(`weather-maps.json: HTTP ${res.status}`);
+      const res = await fetch(META_URL, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`radar.json: HTTP ${res.status}`);
       const data = await res.json();
-      const host     = data.host;
-      const past     = (data.radar && data.radar.past)     || [];
-      // PWA: timeline finisce ad "Adesso", niente nowcast (cambio funzionale richiesto dal
-      // redesign). Browser normale: invariato, past + nowcast come oggi.
-      const nowcast  = isPWA ? [] : ((data.radar && data.radar.nowcast) || []);
-
-      const newFrames = [
-        ...past.map(f    => ({ time: f.time, path: f.path, kind: 'past',    url: buildUrl(host, f.path) })),
-        ...nowcast.map(f => ({ time: f.time, path: f.path, kind: 'nowcast', url: buildUrl(host, f.path) })),
-      ];
-      if (newFrames.length === 0) throw new Error('nessun frame radar disponibile');
+      const limite = Date.now() / 1000 - SCADUTO_S;
+      const newFrames = (data.scansioni || []).map(nome => {
+        const [, a, m, g, h, min] = nome.match(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)$/);
+        return { time: Date.UTC(a, m - 1, g, h, min) / 1000, path: nome, url: `${BASE}${nome}.png`, bounds: data.confini };
+      });
+      if (!newFrames.length || newFrames[newFrames.length - 1].time < limite) throw new Error('nessuna scansione recente');
       metaAt = Date.now();
 
       const wasEmpty = frames.length === 0;
       const previousTime = (!wasEmpty && currentIndex >= 0 && frames[currentIndex])
         ? frames[currentIndex].time : null;
+      const sullUltima = wasEmpty || currentIndex === nowIndex;   // chi guarda l'ultima passa alla nuova
 
       frames = newFrames;
-      nowIndex = past.length - 1;
+      nowIndex = frames.length - 1;
 
-      if (wasEmpty) {
+      if (sullUltima) {
         currentIndex = nowIndex;
       } else if (previousTime != null) {
         const sameIdx = frames.findIndex(f => f.time === previousTime);
@@ -155,12 +144,10 @@
   function layerFor(frame) {
     let entry = frameLayers.get(frame.path);
     if (entry) return entry;
-    const layer = L.tileLayer(frame.url, {
-      opacity: 0, maxZoom: 19, maxNativeZoom: MAX_NATIVE_ZOOM, className: 'radar-frame',
-      attribution: 'Radar <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>',
+    const layer = L.imageOverlay(frame.url, frame.bounds, {
+      opacity: 0, className: 'radar-frame',
     });
     entry = { layer, loaded: false };
-    layer.on('loading', () => { entry.loaded = false; });
     layer.on('load', () => {
       entry.loaded = true;
       // era il fotogramma richiesto ma non ancora pronto: ora si può nascondere il precedente
@@ -230,7 +217,6 @@
     const nowTime = getLastObservedTime();
     const startDiffMin = Math.round((frames[0].time - nowTime) / 60);
     elLabelStart.textContent = `${minutesLabel(startDiffMin)} fa`;
-    elLabelNow.textContent = `Adesso (${formatEpoch(nowTime)})`;
     updateNowLabel();
 
     if (nowIndex < total - 1) {
@@ -243,11 +229,12 @@
     }
   }
 
-  // PWA: l'etichetta a destra del cursore dice l'ora del fotogramma mostrato
+  // L'etichetta a destra del cursore dice l'ora della scansione mostrata, mai «adesso»: ha sempre qualche minuto
   function updateNowLabel() {
     if (!elLabelNow || currentIndex < 0 || !frames[currentIndex]) return;
     const t = formatEpoch(frames[currentIndex].time);
-    elLabelNow.textContent = currentIndex === nowIndex ? `Adesso ${t}` : t;
+    const fermo = Date.now() / 1000 - frames[nowIndex].time > FERMO_S;
+    elLabelNow.textContent = currentIndex !== nowIndex ? t : `${fermo ? 'Fermo alle' : 'Ultimo'} ${t}`;
   }
 
   function syncSliderPosition() {
@@ -259,6 +246,7 @@
   function showUnavailable(show) {
     elUnavailable.style.display = show ? '' : 'none';
     elControls.style.display = show ? 'none' : '';
+    document.getElementById('radar-credit').style.display = show ? 'none' : '';
     document.getElementById('radar-labels-row').style.display = show ? 'none' : '';
   }
 
@@ -293,10 +281,19 @@
     stopAutoRefresh();
     refreshTimer = setInterval(async () => {
       const ok = await fetchRadarFrames();
+      if (!active) return;
       if (ok) {
-        syncFrameLayers();
+        showUnavailable(false);
         renderTimelineStructure();
+        showFrame(currentIndex);
         if (updateCallback) updateCallback(getLastObservedTime());
+      } else if (frames.length && Date.now() / 1000 - getLastObservedTime() > SCADUTO_S) {
+        // pagina rimasta aperta con il radar fermo: meglio niente che pioggia di ore prima
+        pause();
+        clearFrameLayers();
+        frames = []; currentIndex = nowIndex = -1;
+        showUnavailable(true);
+        if (updateCallback) updateCallback(null);
       }
     }, REFRESH_INTERVAL_MS);
   }

@@ -27,6 +27,7 @@ model/*.txt
 model/*.pkl
 data/
 docs/data/*.json
+docs/data/radar/
 *.tar.gz
 
 model/pioggia_oraria/

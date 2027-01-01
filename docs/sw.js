@@ -1,6 +1,6 @@
 // ⚠️ INCREMENTARE CACHE_VERSION AD OGNI MODIFICA DI HTML/CSS/JS
 // altrimenti le modifiche non compaiono sui dispositivi già installati
-const CACHE_VERSION = 'meteo-v53';
+const CACHE_VERSION = 'meteo-v54';
 
 // Asset statici dell'app — cache-first
 const STATIC_ASSETS = [
@@ -58,6 +58,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(networkFirst(event.request));
     return;
   }
+
+  // Immagini radar: il nome cambia a ogni scansione, in cache si accumulerebbero senza limite
+  if (url.pathname.includes('/data/radar/')) return;
 
   event.respondWith(cacheFirst(event.request));
 });
