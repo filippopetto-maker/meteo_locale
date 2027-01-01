@@ -10,7 +10,9 @@ licenza CC-BY 4.0, senza quote). Qui, per ogni corsa non ancora archiviata, si l
   - modelli più larghi (GFS, IFS, ICON-EU): i pixel nativi del ritaglio con un margine di 0,5°;
   - ensemble IFS (O1280, 51 membri): i punti della griglia gaussiana nel ritaglio;
   - Italia (`*_italia`, per avere più eventi di pioggia forte): ICON-2I sulle celle 0,05° con una quindicina di
-    campi a passi più larghi (PASSI_ITALIA), ensemble IFS ridotto a statistiche sui membri (media, 90° percentile,
+    campi a passi più larghi (PASSI_ITALIA) e, in un file a parte (`icon2i_italia_rete`, dal 01/01/2027, corse dal
+    30/09/2026), gli altri quattro che la rete della pioggia del Lazio usa: rovesci, raffiche (media e massimo dei
+    pixel), nubi totali, umidità a 2 m; ensemble IFS ridotto a statistiche sui membri (media, 90° percentile,
     frazione dei membri ≥ 1 e ≥ 5 mm; nubi media e deviazione standard).
 Per tutti solo le prime ORE_MAX ore (48 h di prodotto più l'età della corsa quando la si usa).
 Vento come componenti u/v (m/s). Valori float16, arrotondati al passo di PASSI (0,1 mm, 1 %, 10 J/kg...):
@@ -50,7 +52,7 @@ PASSI = [(("precipitation", "showers", "rain"), 0.1), (("cloud_cover",), 1), (("
          (("cape", "convective_inhibition", "freezing_level", "geopotential", "boundary_layer",
            "convective_cloud_top"), 10), (("shortwave", "direct"), 5), (("vertical_velocity",), 0.01)]
 # Italia: 24 volte il Lazio, quindi passi più larghi (stimato ~18 MB a corsa ICON-2I invece di ~30)
-PASSI_ITALIA = [(("precipitation", "lightning"), 0.1), (("cloud_cover",), 5), (("relative_humidity",), 5),
+PASSI_ITALIA = [(("precipitation", "lightning", "showers"), 0.1), (("cloud_cover",), 5), (("relative_humidity",), 5),
                 (("cape",), 10), (("freezing_level",), 50), (("vertical_velocity",), 0.05)]     # il resto (vento, acqua) a 0,5
 PASSO_NUBI_ENS = 5     # le nubi dei 51 membri a passi del 5 %: da sole erano metà dell'archivio
 
@@ -89,9 +91,11 @@ MODELLI = {
                       ["precipitation", "cape", "lightning_potential", "cloud_cover_low", "cloud_cover_mid",
                        "cloud_cover_high", "total_column_integrated_water_vapour", "freezing_level_height",
                        "relative_humidity_700hPa", "vertical_velocity_700hPa", "wind_850hPa"]),
+    "icon2i_italia_rete": ("italia_meteo_arpae_icon_2i", (0, 12), True,
+                           ["showers", "wind_gusts_10m", "cloud_cover", "relative_humidity_2m"]),
     "ifs_ens_italia": ("ecmwf_ifs_europe_ensemble", (0, 12), False, ["precipitation", "cloud_cover"]),
 }
-ITALIANI = {"icon2i_italia", "ifs_ens_italia"}
+ITALIANI = {"icon2i_italia", "icon2i_italia_rete", "ifs_ens_italia"}
 MASSIMO = {"precipitation", "cape", "lightning_potential", "showers"}
 
 logger = logging.getLogger("archivio_corse")
@@ -291,7 +295,7 @@ def archivia(fs, nome: str, corsa: datetime, uscita: Path) -> Path | None:
         else:
             out["lat"], out["lon"] = la, lo
         for v in variabili:                         # un campo alla volta: l'Italia nativa intera non sta in memoria
-            if v.startswith("wind_"):
+            if v.startswith("wind_") and not v.startswith("wind_gusts"):     # le raffiche non hanno direzione
                 campi = componenti(fs, cartella, v, sel, presenti) or {}
             else:
                 campi = {v: leggi(fs, cartella, v, sel)} if v in presenti else {}
@@ -301,7 +305,7 @@ def archivia(fs, nome: str, corsa: datetime, uscita: Path) -> Path | None:
                     continue
                 media, mx = su_celle(a, ag)
                 out[w] = compatta(w, media, passi=passi, resto=resto)
-                if w in MASSIMO:
+                if w in MASSIMO or (nome == "icon2i_italia_rete" and w == "wind_gusts_10m"):
                     out[f"{w}_max"] = compatta(w, mx, passi=passi, resto=resto)
                 if nome == "icon2i" and w == "precipitation":
                     out["precipitation_nativa"] = compatta(w, a)
